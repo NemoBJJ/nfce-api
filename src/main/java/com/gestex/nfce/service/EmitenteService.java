@@ -18,19 +18,24 @@ public class EmitenteService {
     private final JdbcTemplate db;
     private final ConfigFiscalRepository configs;
     private final RestTemplate auth;
+    private final EmpresasFocus empresas;
 
     public EmitenteService(JdbcTemplate db, ConfigFiscalRepository configs, RestTemplateBuilder builder) {
         this.db = db;
         this.configs = configs;
+        this.empresas = new EmpresasFocus(builder.setConnectTimeout(Duration.ofSeconds(6))
+            .setReadTimeout(Duration.ofSeconds(45)).build());
         this.auth = builder.setConnectTimeout(Duration.ofSeconds(3)).setReadTimeout(Duration.ofSeconds(8)).build();
     }
 
     public record Empresa(long id, String nome, String cnpj, boolean admin) {}
     public record Dados(long empresaId, String nomeEmpresa, String cnpj, String razaoSocial,
-                        String inscricao, String ibge, String regime, boolean habilitada, boolean configurar,
+                        String inscricao, String ibge, String regime, boolean habilitada, boolean configurar, boolean vinculado, boolean disponivel,
                         String mensagem) {}
     public record Cadastro(String cnpj, String razaoSocial, String inscricao,
-                           String ibge, String regime, String token) {
+                           String ibge, String regime, String regimeFiscal, String logradouro, String numero,
+                           String bairro, String cep, String municipio, String uf, String email,
+                           String certificado, String senha, String csc, String idCsc) {
         @Override public String toString() { return "Cadastro fiscal"; }
     }
 
@@ -87,18 +92,34 @@ public class EmitenteService {
         return corresponde(e, f) && texto(f.getTokenFocus(),255);
     }
 
+    private String vinculo(Empresa e, String cnpj) {
+        var tokens = db.queryForList("SELECT token_homologacao FROM gestex_nfse.config_fiscal "
+            + "WHERE empresa_id=? AND REGEXP_REPLACE(cnpj,'[^0-9]','')=? "
+            + "AND UPPER(ambiente) IN ('HOMOLOG','HOMOLOGACAO','HML')",String.class,e.id(),cnpj);
+        if (tokens.size()>1) throw erro(409);
+        return tokens.isEmpty() ? null : tokens.get(0);
+    }
+
     public Dados dados(Empresa e) {
         ConfigFiscal f = configs.findByEmpresaId(e.id()).orElse(null);
         boolean ok = pronta(e,f);
         boolean conflito = f != null && !corresponde(e,f);
-        boolean editar = !conflito && e.admin();
+        boolean editar = !conflito && e.admin() && !ok;
+        boolean disponivel = !EmpresasFocus.master().isBlank();
+        String documento = f == null || conflito ? e.cnpj() : doc(f.getCnpj());
+        if (editar && documento.isEmpty()) {
+            var docs = db.queryForList("SELECT cnpj FROM gestex_nfse.config_fiscal WHERE empresa_id=?", String.class, e.id());
+            if (docs.size()==1) documento = doc(docs.get(0));
+        }
+        boolean vinculado = editar && valido(documento) && texto(vinculo(e,documento),255);
         String mensagem = ok ? "Homologação" : conflito
             ? "O cadastro fiscal diverge da empresa autenticada ou do ambiente de homologação. Solicite a conferência do vínculo antes de emitir."
-            : "Emissão bloqueada. Configure o emitente na Focus NF-e e vincule a credencial de homologação desta empresa.";
+            : "Complete o cadastro fiscal da empresa no GesteX para habilitar a emissão.";
+        if (editar && !disponivel) mensagem = "Cadastro fiscal temporariamente indisponível. Procure o suporte do GesteX.";
         if (!ok && !editar && !conflito) mensagem += " Procure o administrador da empresa.";
         if (conflito) f = null;
-        return new Dados(e.id(),e.nome(),f == null ? e.cnpj() : doc(f.getCnpj()),
-            null, f == null ? null : f.getIe(), null, null, ok, editar, mensagem);
+        return new Dados(e.id(),e.nome(),documento,
+            null, f == null ? null : f.getIe(), null, null, ok, editar, vinculado, disponivel, mensagem);
     }
 
     public ConfigFiscal exigir(Empresa e, long esperado) {
@@ -112,18 +133,26 @@ public class EmitenteService {
     public synchronized Dados configurar(Empresa e, long esperado, Cadastro c) {
         if (!e.admin() || e.id() != esperado) throw erro(403);
         String cnpj = doc(c.cnpj());
-        if (!valido(cnpj) || !texto(c.token(),255) || !c.token().matches("[A-Za-z0-9_-]{16,255}")
+        if (!valido(cnpj)
                 || (c.inscricao() != null && c.inscricao().length() > 20)) throw erro(400);
         if (!e.cnpj().isEmpty() && !cnpj.equals(e.cnpj())) throw erro(409);
         ConfigFiscal f = configs.findByEmpresaId(e.id()).orElse(null);
         if (f != null && (!corresponde(e,f) || !doc(f.getCnpj()).equals(cnpj))) throw erro(409);
+        if (pronta(e,f)) throw erro(409);
+        String anterior = vinculo(e,cnpj);
+        if (!texto(anterior,255) && (!texto(c.razaoSocial(),200) || !texto(c.regimeFiscal(),1)
+                || !c.regimeFiscal().matches("[1234]") || !texto(c.logradouro(),150) || !texto(c.numero(),60)
+                || !texto(c.bairro(),100) || !texto(c.municipio(),100) || !texto(c.uf(),2)
+                || !c.uf().matches("[A-Z]{2}") || !texto(c.cep(),8) || !c.cep().matches("[0-9]{8}")
+                || !texto(c.email(),200) || !c.email().contains("@"))) throw erro(400);
         var conflitos = db.queryForObject(
             "SELECT COUNT(*) FROM (SELECT id FROM gestex_auth.empresas WHERE id<>? AND REGEXP_REPLACE(cnpj,'[^0-9]','')=? "
-            + "UNION ALL SELECT empresa_id FROM config_fiscal WHERE empresa_id<>? AND (REGEXP_REPLACE(cnpj,'[^0-9]','')=? OR token_focus=?) "
+            + "UNION ALL SELECT empresa_id FROM config_fiscal WHERE empresa_id<>? AND REGEXP_REPLACE(cnpj,'[^0-9]','')=? "
             + "UNION ALL SELECT empresa_id FROM gestex_nfse.config_fiscal WHERE (empresa_id<>? AND REGEXP_REPLACE(cnpj,'[^0-9]','')=?) "
             + "OR (empresa_id=? AND REGEXP_REPLACE(cnpj,'[^0-9]','')<>?)) v",
-            Long.class,e.id(),cnpj,e.id(),cnpj,c.token(),e.id(),cnpj,e.id(),cnpj);
+            Long.class,e.id(),cnpj,e.id(),cnpj,e.id(),cnpj,e.id(),cnpj);
         if (conflitos == null || conflitos != 0) throw erro(409);
+        String credencial = empresas.cadastrar(c,cnpj,anterior,EmpresasFocus.master());
         if (f == null) {
             f = new ConfigFiscal();
             f.setEmpresaId(e.id());
@@ -131,7 +160,7 @@ public class EmitenteService {
             f.setAmbiente("homolog");
             f.setCreatedAt(LocalDateTime.now());
         }
-        f.setTokenFocus(c.token());
+        f.setTokenFocus(credencial);
         f.setIe(c.inscricao());
 
         configs.saveAndFlush(f);
