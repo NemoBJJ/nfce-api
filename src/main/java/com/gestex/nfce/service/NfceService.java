@@ -3,9 +3,7 @@ package com.gestex.nfce.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gestex.nfce.model.*;
-import com.gestex.nfce.repository.ConfigFiscalRepository;
 import com.gestex.nfce.repository.HistoricoNfceRepository;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
@@ -19,28 +17,20 @@ import java.util.Map;
 @Service
 public class NfceService {
 
-    private final ConfigFiscalRepository configRepository;
     private final HistoricoNfceRepository historicoRepository;
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public NfceService(ConfigFiscalRepository configRepository, HistoricoNfceRepository historicoRepository) {
-        this.configRepository = configRepository;
+    public NfceService(HistoricoNfceRepository historicoRepository) {
         this.historicoRepository = historicoRepository;
     }
 
-    public NfceResponse emitirNota(Long empresaId, NfceRequest request) throws Exception {
-        ConfigFiscal config = configRepository.findByEmpresaId(empresaId)
-                .orElseThrow(() -> new RuntimeException("Configuração fiscal não encontrada para empresa " + empresaId));
+    public NfceResponse emitirNota(ConfigFiscal config, NfceRequest request) throws Exception {
 
-        // HARDCODED PARA TESTE
         String url = "https://homologacao.focusnfe.com.br/v2/nfce";
-        String token = "OlarwuSzrKqs2ayVeJjcbwUT61Tue3ow";
+        String token = config.getTokenFocus();
         String referencia = "NFCE_" + System.currentTimeMillis();
 
-        System.out.println("URL: " + url);
-        System.out.println("Token: " + token);
-        System.out.println("Referência: " + referencia);
 
         Map<String, Object> body = montarJson(request, config);
 
@@ -60,6 +50,9 @@ public class NfceService {
 
         JsonNode jsonResponse = objectMapper.readTree(response.getBody());
 
+        String emitente = jsonResponse.path("cnpj_emitente").asText("");
+        if (!emitente.isBlank() && !EmitenteService.doc(config.getCnpj()).equals(EmitenteService.doc(emitente)))
+            throw EmitenteService.erro(502);
         salvarHistorico(config, referencia, request, jsonResponse);
 
         NfceResponse nfceResponse = new NfceResponse();
@@ -74,9 +67,9 @@ public class NfceService {
 
     private Map<String, Object> montarJson(NfceRequest request, ConfigFiscal config) {
         Map<String, Object> json = new HashMap<>();
-        String dataAtual = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'-03:00'"));
+        String dataAtual = java.time.ZonedDateTime.now(java.time.ZoneId.of("America/Fortaleza")).format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX"));
 
-        json.put("cnpj_emitente", config.getCnpj());
+        json.put("cnpj_emitente", EmitenteService.doc(config.getCnpj()));
         json.put("natureza_operacao", request.getNaturezaOperacao());
         json.put("data_emissao", dataAtual);
         json.put("presenca_comprador", request.getPresencaComprador());

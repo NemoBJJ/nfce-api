@@ -72,6 +72,9 @@ public class NfceRequest {
         @JsonProperty("icms_situacao_tributaria")
         private String icmsSituacaoTributaria;
 
+        @JsonProperty("icms_origem")
+        private String icmsOrigem;
+
         // Getters e Setters
         public Integer getNumeroItem() { return numeroItem; }
         public void setNumeroItem(Integer numeroItem) { this.numeroItem = numeroItem; }
@@ -102,5 +105,8 @@ public class NfceRequest {
 
         public String getIcmsSituacaoTributaria() { return icmsSituacaoTributaria; }
         public void setIcmsSituacaoTributaria(String icmsSituacaoTributaria) { this.icmsSituacaoTributaria = icmsSituacaoTributaria; }
+
+        public String getIcmsOrigem() { return icmsOrigem; }
+        public void setIcmsOrigem(String icmsOrigem) { this.icmsOrigem = icmsOrigem; }
     }
 }
