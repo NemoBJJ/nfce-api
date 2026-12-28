@@ -51,4 +51,22 @@ class EmitenteTest {
         assertThrows(ResponseStatusException.class, () -> service.exigir(empresa,9L));
         assertFalse(service.dados(empresa).toString().contains(f.getCnpj()));
     }
+
+    @Test void emissaoNaoExigeCredencialAdministrativa() {
+        var f = new ConfigFiscal();
+        f.setEmpresaId(9L);
+        f.setCnpj(empresa.cnpj());
+        f.setAmbiente("homolog");
+        f.setTokenFocus("somente-servidor");
+
+        when(repo.findByEmpresaId(9L)).thenReturn(Optional.of(f));
+        assertSame(f,service.exigir(empresa,9L));
+        assertTrue(service.dados(empresa).habilitada());
+        assertFalse(service.dados(empresa).toString().contains("somente-servidor"));
+    }
+
+    @Test void ausenciaDeHabilitacaoNaoAutorizaEmissao() {
+        assertEquals(424,assertThrows(ResponseStatusException.class,
+            () -> service.exigir(empresa,9L)).getStatusCode().value());
+    }
 }

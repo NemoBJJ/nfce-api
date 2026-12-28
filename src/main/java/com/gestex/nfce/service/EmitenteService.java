@@ -105,17 +105,18 @@ public class EmitenteService {
         boolean ok = pronta(e,f);
         boolean conflito = f != null && !corresponde(e,f);
         boolean editar = !conflito && e.admin() && !ok;
-        boolean disponivel = !EmpresasFocus.master().isBlank();
+        boolean local = corresponde(e,f) && texto(f.getTokenFocus(),255);
+        boolean disponivel = local || !EmpresasFocus.master().isBlank();
         String documento = f == null || conflito ? e.cnpj() : doc(f.getCnpj());
         if (editar && documento.isEmpty()) {
             var docs = db.queryForList("SELECT cnpj FROM gestex_nfse.config_fiscal WHERE empresa_id=?", String.class, e.id());
             if (docs.size()==1) documento = doc(docs.get(0));
         }
-        boolean vinculado = editar && valido(documento) && texto(vinculo(e,documento),255);
+        boolean vinculado = local || (editar && valido(documento) && texto(vinculo(e,documento),255));
         String mensagem = ok ? "Homologação" : conflito
-            ? "O cadastro fiscal diverge da empresa autenticada ou do ambiente de homologação. Solicite a conferência do vínculo antes de emitir."
-            : "Complete o cadastro fiscal da empresa no GesteX para habilitar a emissão.";
-        if (editar && !disponivel) mensagem = "Cadastro fiscal temporariamente indisponível. Procure o suporte do GesteX.";
+            ? "O emitente não corresponde à empresa ou ao ambiente atual. Solicite a revisão ao suporte do GesteX."
+            : "Confira os dados do emitente para habilitar a emissão.";
+        if (editar && !disponivel) mensagem = "Este CNPJ precisa de habilitação para emitir. Solicite a ativação ao suporte do GesteX.";
         if (!ok && !editar && !conflito) mensagem += " Procure o administrador da empresa.";
         if (conflito) f = null;
         return new Dados(e.id(),e.nome(),documento,
@@ -124,8 +125,9 @@ public class EmitenteService {
 
     public ConfigFiscal exigir(Empresa e, long esperado) {
         if (e.id() != esperado) throw erro(403);
-        var f = configs.findByEmpresaId(e.id()).orElseThrow(() -> erro(409));
-        if (!pronta(e,f)) throw erro(409);
+        var f = configs.findByEmpresaId(e.id()).orElseThrow(() -> erro(424));
+        if (!corresponde(e,f)) throw erro(409);
+        if (!pronta(e,f)) throw erro(424);
         return f;
     }
 
@@ -139,7 +141,8 @@ public class EmitenteService {
         ConfigFiscal f = configs.findByEmpresaId(e.id()).orElse(null);
         if (f != null && (!corresponde(e,f) || !doc(f.getCnpj()).equals(cnpj))) throw erro(409);
         if (pronta(e,f)) throw erro(409);
-        String anterior = vinculo(e,cnpj);
+        String local = f == null ? null : f.getTokenFocus();
+        String anterior = texto(local,255) ? local : vinculo(e,cnpj);
         if (!texto(anterior,255) && (!texto(c.razaoSocial(),200) || !texto(c.regimeFiscal(),1)
                 || !c.regimeFiscal().matches("[1234]") || !texto(c.logradouro(),150) || !texto(c.numero(),60)
                 || !texto(c.bairro(),100) || !texto(c.municipio(),100) || !texto(c.uf(),2)
@@ -152,7 +155,16 @@ public class EmitenteService {
             + "OR (empresa_id=? AND REGEXP_REPLACE(cnpj,'[^0-9]','')<>?)) v",
             Long.class,e.id(),cnpj,e.id(),cnpj,e.id(),cnpj,e.id(),cnpj);
         if (conflitos == null || conflitos != 0) throw erro(409);
-        String credencial = empresas.cadastrar(c,cnpj,anterior,EmpresasFocus.master());
+        // A configuração incompleta do próprio modelo já pode ter uma credencial válida.
+        // Uma credencial de outro modelo nunca habilita emissão por si só.
+        String credencial;
+        if (texto(local,255)) {
+            credencial = local;
+        } else {
+            String master = EmpresasFocus.master();
+            if (master.isBlank()) throw erro(424);
+            credencial = empresas.cadastrar(c,cnpj,anterior,master);
+        }
         if (f == null) {
             f = new ConfigFiscal();
             f.setEmpresaId(e.id());

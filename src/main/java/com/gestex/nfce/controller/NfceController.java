@@ -18,6 +18,13 @@ public class NfceController {
         this.emitentes = emitentes;
     }
 
+    @ExceptionHandler(org.springframework.web.client.HttpClientErrorException.class)
+    public ResponseEntity<Void> falhaProvedor(org.springframework.web.client.HttpClientErrorException ex) {
+        // Não expor respostas ou credenciais do provedor ao navegador.
+        int status = ex.getStatusCode().value();
+        return ResponseEntity.status(status == 401 || status == 403 ? 424 : 502).build();
+    }
+
     @GetMapping("/emitente")
     public ResponseEntity<EmitenteService.Dados> emitente(
             @CookieValue(name="GESTEX_AUTH", required=false) String cookie) {
